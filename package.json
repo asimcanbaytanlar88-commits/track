@@ -1,0 +1,12 @@
+{
+  "name": "funil-tracker",
+  "version": "1.0.0",
+  "description": "Painel de tracking de leads do funil",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=16"
+  }
+}
