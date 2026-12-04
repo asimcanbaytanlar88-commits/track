@@ -1,0 +1,25 @@
+const http=require('http'),url=require('url'),path=require('path'),fs=require('fs'),crypto=require('crypto');
+const PORT=process.env.PORT||3131,ADMIN_USER=process.env.ADMIN_USER||'admin',ADMIN_PASS=process.env.ADMIN_PASS||'funil2025@',SESSION_TTL=8*60*60*1000,MAX_EVENTS=50000;
+let memDB={events:[]};
+function loadDB(){return memDB;}function saveDB(db){memDB=db;}
+const activeSessions={};
+function createSession(){const t=crypto.randomBytes(32).toString('hex');activeSessions[t]=Date.now();return t;}
+function checkSession(t){if(!t||!activeSessions[t])return false;if(Date.now()-activeSessions[t]>SESSION_TTL){delete activeSessions[t];return false;}activeSessions[t]=Date.now();return true;}
+function getToken(req){const c=req.headers.cookie||'';const m=c.match(/tracker_session=([a-f0-9]+)/);return m?m[1]:null;}
+const STAGES=[{key:'inicio',label:'Inicio'},{key:'login',label:'Login'},{key:'chat',label:'Chat'},{key:'pagamento',label:'Pagamento'},{key:'up1',label:'UP 1'},{key:'up2',label:'UP 2'},{key:'up3',label:'UP 3'},{key:'up4',label:'UP 4'},{key:'up5',label:'UP 5'},{key:'up6',label:'UP 6'}];
+function setCORS(res){res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');res.setHeader('Access-Control-Allow-Headers','Content-Type');}
+function json(res,data,s){res.writeHead(s||200,{'Content-Type':'application/json'});res.end(JSON.stringify(data));}
+function readBody(req){return new Promise(r=>{let b='';req.on('data',c=>b+=c);req.on('end',()=>{try{r(JSON.parse(b));}catch(_){r({});}});});}
+const server=http.createServer(async(req,res)=>{
+  setCORS(res);
+  if(req.method==='OPTIONS'){res.writeHead(204);res.end();return;}
+  const p=url.parse(req.url,true),pn=p.pathname,q=p.query;
+  if(req.method==='POST'&&pn==='/track'){const b=await readBody(req);if(!b.stage){json(res,{error:'stage required'},400);return;}const db=loadDB();db.events.push({id:crypto.randomBytes(8).toString('hex'),stage:b.stage,cpf:(b.cpf||'').replace(/D/g,'').slice(0,11)||null,nome:b.nome||null,email:b.email||null,page_url:b.page_url||null,extra:b.extra||null,ip:req.headers['x-forwarded-for']||req.socket.remoteAddress||null,ts:Date.now()});if(db.events.length>MAX_EVENTS)db.events=db.events.slice(-MAX_EVENTS);saveDB(db);json(res,{ok:true});return;}
+  if(req.method==='POST'&&pn==='/login'){const b=await readBody(req);if(b.user===ADMIN_USER&&b.pass===ADMIN_PASS){const t=createSession();res.writeHead(200,{'Content-Type':'application/json','Set-Cookie':'tracker_session='+t+'; HttpOnly; Path=/; Max-Age=28800'});res.end(JSON.stringify({ok:true}));}else{json(res,{error:'unauthorized'},401);}return;}
+  if(req.method==='POST'&&pn==='/logout'){const t=getToken(req);if(t)delete activeSessions[t];res.writeHead(200,{'Set-Cookie':'tracker_session=; Max-Age=0; Path=/'});res.end(JSON.stringify({ok:true}));return;}
+  if(req.method==='GET'&&pn==='/api/stats'){if(!checkSession(getToken(req))){json(res,{error:'unauthorized'},401);return;}const db=loadDB(),now=Date.now(),period=parseInt(q.period)||24,since=now-period*3600000,events=db.events.filter(e=>e.ts>=since),stageMap={},leadMap={};STAGES.forEach(s=>{stageMap[s.key]={count:0,leads:[]};});events.forEach(e=>{const uid=e.cpf||e.id;if(!leadMap[uid])leadMap[uid]={cpf:e.cpf,nome:e.nome,stages:{},lastTs:0};leadMap[uid].stages[e.stage]=e.ts;if(e.ts>leadMap[uid].lastTs){leadMap[uid].lastTs=e.ts;leadMap[uid].lastStage=e.stage;leadMap[uid].nome=e.nome||leadMap[uid].nome;}});Object.values(leadMap).forEach(l=>Object.keys(l.stages).forEach(s=>{if(stageMap[s]){stageMap[s].count++;stageMap[s].leads.push({cpf:l.cpf,nome:l.nome,ts:l.stages[s]});}}));json(res,{totalLeads:Object.keys(leadMap).length,totalEvents:events.length,stages:STAGES.map(s=>({key:s.key,label:s.label,count:stageMap[s.key].count,leads:stageMap[s.key].leads.slice(-20)})),recent:[...db.events].reverse().slice(0,50),period});return;}
+  if(req.method==='GET'&&pn==='/api/leads'){if(!checkSession(getToken(req))){json(res,{error:'unauthorized'},401);return;}const db=loadDB(),search=(q.q||'').toLowerCase(),since=Date.now()-(parseInt(q.period)||24)*3600000,events=db.events.filter(e=>e.ts>=since),leadMap={};events.forEach(e=>{const uid=e.cpf||e.id;if(!leadMap[uid])leadMap[uid]={cpf:e.cpf,nome:e.nome,stages:[],lastTs:0,lastStage:''};if(!leadMap[uid].stages.includes(e.stage))leadMap[uid].stages.push(e.stage);if(e.ts>leadMap[uid].lastTs){leadMap[uid].lastTs=e.ts;leadMap[uid].lastStage=e.stage;leadMap[uid].nome=e.nome||leadMap[uid].nome;}});let leads=Object.values(leadMap).sort((a,b)=>b.lastTs-a.lastTs);if(search)leads=leads.filter(l=>(l.cpf||'').includes(search)||(l.nome||'').toLowerCase().includes(search));json(res,{leads:leads.slice(0,200)});return;}
+  if(req.method==='GET'&&(pn==='/'||pn==='/index.html'||pn==='/painel')){const f=path.join(__dirname,'painel.html');if(fs.existsSync(f)){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(fs.readFileSync(f));}else{res.writeHead(404);res.end('painel.html not found');}return;}
+  res.writeHead(404);res.end('Not found');
+});
+server.listen(PORT,'0.0.0.0',()=>{console.log('Tracker na porta '+PORT);});
